@@ -304,8 +304,8 @@ tr:hover { background: #f8fafc; }
 </head>
 <body>
 <div class="container">
-  <h1>埋点事件ID生成器 <span style="font-size:14px;color:var(--primary);background:var(--primary-light);padding:2px 10px;border-radius:12px;">v3.0</span></h1>
-  <p class="subtitle">粘贴现有项目参数 → 输入新项目代号 → 自动生成不重复的事件ID（新包ID与任一旧包同事件ID相似度强制 ≤50%）</p>
+  <h1>埋点事件ID生成器 <span style="font-size:14px;color:var(--primary);background:var(--primary-light);padding:2px 10px;border-radius:12px;">v3.1</span></h1>
+  <p class="subtitle">粘贴现有项目参数 → 输入新项目代号 → 自动生成不重复的事件ID（相似度≤50%；支持一级/二级双列、合并表头）</p>
 
   <div class="card">
     <div class="step-header">
@@ -372,7 +372,7 @@ tr:hover { background: #f8fafc; }
   </div>
 
   <div class="footer">
-    埋点事件ID生成器 v3.0 — 同义词替换 + 相似度≤50%校验 + 重复校验
+    埋点事件ID生成器 v3.1 — 同义词替换 + 相似度≤50%校验 + 重复校验（修复双列表头识别）
   </div>
 </div>
 
@@ -1006,18 +1006,51 @@ function splitTabLine(line) {
 }
 
 function parseData(text) {
-  // 去除BOM和首尾空白
-  let t = text.replace(/^\uFEFF/, '').trim();
-  // 统一换行符
-  t = t.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const lines = t.split('\n').filter(l => l.trim());
+  // 去除BOM，统一换行符；只去掉行尾空白，保留行首制表符（否则表头首列为空时会整体错位）
+  let t = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const lines = t.split('\n').map(l => l.replace(/[ \t]+$/, '')).filter(l => l.trim() !== '');
   if (lines.length < 2) return null;
   
   // 解析表头
-  const headers = splitTabLine(lines[0]);
+  let headers = splitTabLine(lines[0]);
+  let dataStart = 1;
+  
+  // 兼容 Excel 两行表头：第1行为版本名（合并单元格），第2行为 一级/二级
+  if (lines.length >= 3) {
+    const second = splitTabLine(lines[1]);
+    const subCells = second.filter(c => /^(一级|二级|一级参数|二级参数)$/.test(c.trim()));
+    if (subCells.length >= 2) {
+      const merged = [];
+      let lastBase = '';
+      const len = Math.max(headers.length, second.length);
+      for (let i = 0; i < len; i++) {
+        const base = (headers[i] || '').trim() || lastBase;
+        if ((headers[i] || '').trim()) lastBase = headers[i].trim();
+        const sub = (second[i] || '').trim();
+        merged.push(sub ? base + sub : (headers[i] || '').trim());
+      }
+      headers = merged;
+      dataStart = 2;
+    }
+  }
   
   // 检测是否有二级列：如果任何表头包含"二级"或"content_type"，则为双列模式
-  const hasL2 = headers.some(h => h && (h.includes('二级') || h.toLowerCase().includes('content_type')));
+  let hasL2 = headers.some(h => h && (h.includes('二级') || h.toLowerCase().includes('content_type')));
+  
+  // 兼容二级列表头为空的情况（Excel 合并单元格直接复制）：版本列与空列交替出现
+  if (!hasL2) {
+    const dataRows = lines.slice(dataStart).map(l => splitTabLine(l));
+    let alternating = true, groups = 0;
+    for (let c = 1; c < headers.length; c += 2) {
+      if (!(headers[c] || '').trim()) { alternating = false; break; }
+      if (c + 1 < headers.length && (headers[c + 1] || '').trim()) { alternating = false; break; }
+      groups++;
+    }
+    if (alternating && groups >= 1) {
+      const hasL2Data = dataRows.some(r => (r[2] || '').trim()) || dataRows.some(r => (r[4] || '').trim());
+      if (hasL2Data && (groups >= 2 || headers.length <= 3)) hasL2 = true;
+    }
+  }
   
   // 识别版本列
   // 第一个列是描述列
@@ -1050,7 +1083,7 @@ function parseData(text) {
   
   // 解析数据行
   const rows = [];
-  for (let i = 1; i < lines.length; i++) {
+  for (let i = dataStart; i < lines.length; i++) {
     const cells = splitTabLine(lines[i]);
     const desc = cells[0] || '';
     if (!desc && !cells.slice(1).some(c => c)) continue;
@@ -1435,7 +1468,8 @@ initInputTable();
 
 // 生成
 $generateBtn.addEventListener('click', () => {
-  const text = getInputTableText().trim();
+  // 注意：不能 trim()，否则表头首列为空时开头的制表符会被吃掉，导致所有列左移
+  const text = getInputTableText();
   if (text.length < 10) {
     showToast('请先在表格中粘贴数据（当前表格为空或数据太少）');
     return;
